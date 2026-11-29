@@ -12,7 +12,7 @@ from monitor.model import load_model_and_sae
 
 @dataclass(frozen=True)  # makes each field of the objects of this dataclass immutable
 class FeatureHit:
-    """One SAE feature and its maximum activation token across prompt tokens"""
+    """One SAE feature and its maximum activation across prompt tokens"""
 
     feature_id: int
     activation: float
@@ -25,7 +25,7 @@ def extract_features(prompt: str, k: int = 20) -> list[FeatureHit]:
 
 
 def top_features(model: TransformerBridge, sae: SAE, prompt: str, k: int = 20) -> list[FeatureHit]:
-    """Return the top positive SAE features after exclusing the BOS token"""
+    """Return the top positive SAE features after excluding the BOS token"""
     if k < 0:
         raise ValueError("k must be non-negative")
     if k == 0:
@@ -44,23 +44,17 @@ def top_features(model: TransformerBridge, sae: SAE, prompt: str, k: int = 20) -
             tokens, names_filter=[hook_point], stop_at_layer=stop_at_layer
         )
         activations = cache[hook_point]  # get activations at the hook_point
-        feature_activations = sae.encode(activations)[
-            0, 1:, :
-        ]  # select the first batch, seqlen starts from index 1 to end, select all d_sae
-        if (
-            feature_activations.shape[0] == 0
-        ):  # if batch dimension is zero: meaning if there is no prompt
+        feature_activations = sae.encode(activations)[0, 1:, :]
+        if feature_activations.shape[0] == 0:
             return []
 
-        max_activations = feature_activations.amax(
-            dim=0
-        )  # max_activations.shape [24,576] for GPT-2
-        active_ids = torch.nonzero(
-            max_activations > 0, as_tuple=True
-        )[
-            0
-        ]  # select indexes whole values > 0 and saves all those indexes as a tuple and then [0] selects that tuple
+        # max_activations.shape [24,576] for GPT-2
+        max_activations = feature_activations.amax(dim=0)
+
+        # select indexes whose values > 0 and saves all those indexes as a tuple and then [0] selects that tuple
         # active_ids looks like tensor([0, 2, 3, 5, ...])
+        active_ids = torch.nonzero(max_activations > 0, as_tuple=True)[0]
+
         if active_ids.numel() == 0:  # checks if active_ids is empty
             return []
 
