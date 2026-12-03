@@ -67,7 +67,7 @@ CREATE INDEX IF NOT EXISTS idx_drift_checks_created_at ON drift_checks(created_a
 
 
 def db_path() -> Path:
-    "Return the database path from the environment, or the default"
+    """Return the database path from the environment, or the default"""
     return Path(os.environ.get(DB_PATH_ENV) or DEFAULT_DB_PATH)
 
 
@@ -80,7 +80,7 @@ def format_timestamp(moment: datetime) -> str:
 
 @contextmanager
 def _connect(path: Path | None) -> Iterator[sqlite3.Connection]:
-    """Open connection"""
+    """Open a connection with foreign keys on, closing it afterwards"""
     path = path or db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as conn:
@@ -90,7 +90,7 @@ def _connect(path: Path | None) -> Iterator[sqlite3.Connection]:
 
 
 def init_db(path: Path | None = None) -> None:
-    """RUN the SCHEMA SQL commands which we saved as a comment above"""
+    """Create the tables and indexes if they do not exist yet"""
     with _connect(path) as conn:
         conn.executescript(SCHEMA)
 
@@ -142,11 +142,11 @@ def hits_for_requests(
     hits: dict[int, list[dict]] = {request_id: [] for request_id in request_ids}
     if not hits:
         return hits
-    placeholder = ", ".join("?" * len(hits))
+    placeholders = ", ".join("?" * len(hits))
     with _connect(path) as conn:
         rows = conn.execute(
             "SELECT request_id, feature_id, activation, rank FROM feature_hits"
-            f" WHERE request_id in ({placeholder}) ORDER BY request_id, rank",
+            f" WHERE request_id in ({placeholders}) ORDER BY request_id, rank",
             list(hits),
         ).fetchall()
     for row in rows:
@@ -169,7 +169,7 @@ def feature_counts(since: datetime, until: datetime, path: Path | None = None) -
 
 
 def request_count(since: datetime, until: datetime, path: Path | None = None) -> int:
-    """Count requests in between the time window (since, until)"""
+    """Count requests in [since, until), the denominator for feature frequencies"""
     with _connect(path) as conn:
         (count,) = conn.execute(
             "SELECT COUNT(*) FROM requests WHERE created_at >= ? AND created_at < ?",

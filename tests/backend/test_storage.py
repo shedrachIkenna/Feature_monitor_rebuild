@@ -120,7 +120,7 @@ def test_window_accepts_other_timezones(db) -> None:
 
 
 def test_naive_timestamps_are_rejected(db) -> None:
-    naive = datetime(2026, 10, 15)
+    naive = datetime(2026, 10, 15)  # noqa: DTZ001 - deliberately naive
     with pytest.raises(ValueError):
         storage.feature_counts(naive, naive + timedelta(days=1))
 
