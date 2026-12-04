@@ -131,3 +131,80 @@ def test_total_requests_counts_every_row(db) -> None:
     save([], T0 + timedelta(days=30))
 
     assert storage.total_requests() == 2
+
+
+def test_alerts_round_trip_newest_first(db) -> None:
+    first = storage.save_alert("sae", 0.07, {"top": [1, 2]}, created_at=T0)
+    second = storage.save_alert("embedding", 0.04, {"top": []}, created_at=T0 + timedelta(1))
+
+    alerts = storage.list_alerts()
+
+    assert [a["id"] for a in alerts] == [second, first]
+    assert alerts[1]["kind"] == "sae"
+    assert alerts[1]["score"] == 0.07
+    assert alerts[1]["details"] == {"top": [1, 2]}
+    assert alerts[1]["feature_id"] is None
+    assert storage.list_alerts(limit=1)[0]["id"] == second
+
+
+def test_drift_checks_round_trip_oldest_first_within_bounds(db) -> None:
+    for minutes, score in [(5, 0.2), (0, 0.1), (10, 0.3)]:
+        storage.save_drift_check("sae", score, 0.06, 500, 1, 500, T0 + timedelta(minutes=minutes))
+
+    checks = storage.list_drift_checks()
+    assert [c["score"] for c in checks] == [0.1, 0.2, 0.3]
+    assert (checks[0]["kind"], checks[0]["threshold"], checks[0]["window_size"]) == (
+        "sae",
+        0.06,
+        500,
+    )
+    bounded = storage.list_drift_checks(T0, T0 + timedelta(minutes=10))
+    assert [c["score"] for c in bounded] == [0.1, 0.2]
+    assert [c["score"] for c in storage.list_drift_checks(since=T0 + timedelta(minutes=1))] == [
+        0.2,
+        0.3,
+    ]
+
+
+def test_counts_by_bucket_round_down_to_bucket_start(db) -> None:
+    start = int(T0.timestamp())
+    save([FeatureHit(1, 1.0)], T0)
+    save([FeatureHit(1, 1.0), FeatureHit(2, 1.0)], T0 + timedelta(minutes=4, seconds=59))
+    save([FeatureHit(2, 1.0)], T0 + timedelta(minutes=5))
+    save([FeatureHit(1, 1.0)], T0 + timedelta(minutes=10))  # at until: excluded
+
+    until = T0 + timedelta(minutes=10)
+    assert storage.request_counts_by_bucket(T0, until, 300) == {start: 2, start + 300: 1}
+    assert storage.feature_counts_by_bucket(1, T0, until, 300) == {start: 2}
+    assert storage.feature_counts_by_bucket(2, T0, until, 300) == {start: 1, start + 300: 1}
+
+
+def test_strong_hits_keeps_top_ranks_newest_first(db) -> None:
+    save([FeatureHit(7, 3.0)], T0, prompt="old")
+    save([FeatureHit(1, 1.0), FeatureHit(7, 2.0)], T0 + timedelta(minutes=1), prompt="rank 2")
+    save([FeatureHit(1, 1.0), FeatureHit(2, 1.0), FeatureHit(7, 0.5)], T0 + timedelta(minutes=2))
+
+    hits = storage.strong_hits(7, max_rank=2, limit=5)
+
+    assert [(h["prompt"], h["rank"], h["activation"]) for h in hits] == [
+        ("rank 2", 2, 2.0),
+        ("old", 1, 3.0),
+    ]
+    assert hits[0]["created_at"] == "2026-10-15T12:01:00.000000Z"
+    assert [h["prompt"] for h in storage.strong_hits(7, max_rank=2, limit=1)] == ["rank 2"]
+
+
+def test_delete_older_than_removes_only_old_rows_and_their_hits(db) -> None:
+    old = save([FeatureHit(1, 1.0)], T0 - timedelta(days=8))
+    new = save([FeatureHit(1, 1.0)], T0)
+    storage.save_drift_check("sae", 0.1, 0.2, 500, old, new, created_at=T0 - timedelta(days=8))
+    storage.save_drift_check("sae", 0.1, 0.2, 500, old, new, created_at=T0)
+    storage.save_alert("sae", 0.3, {}, created_at=T0 - timedelta(days=8))
+
+    deleted = storage.delete_older_than(T0 - timedelta(days=7))
+
+    assert deleted == {"requests": 1, "drift_checks": 1, "alerts": 1}
+    assert [r["id"] for r in storage.recent_requests()] == [new]
+    hits = storage.hits_for_requests([old, new])
+    assert (len(hits[old]), len(hits[new])) == (0, 1)
+    assert storage.list_alerts() == []
